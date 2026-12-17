@@ -293,6 +293,8 @@ def apply_to_node(staff_edit, node_id, decisions, dry_run=False):
         text_block.save()
         after["content"] = text_block.content
         after["annotations_deleted"] = not content_rule.keep_annotations
+        if content_rule.keep_annotations:
+            _invalidate_annotations_on_new_text(node, before, after, reason)
     if headnote_rule:
         before["headnote"] = node.headnote
         node.headnote = headnote_rule.text
@@ -312,6 +314,40 @@ def apply_to_node(staff_edit, node_id, decisions, dry_run=False):
 
     outcome.item_id = item.id
     return outcome
+
+
+def _invalidate_annotations_on_new_text(node, before, after, reason):
+    """
+    Mark invalid each kept annotation that now covers words it did not cover before
+    the edit.
+
+    Saving the text block moves annotations by comparing the old text with the new
+    character by character. Where a passage was replaced by a note, the comparison
+    can pair stray characters of the passage with characters of the note, and an
+    annotation on the passage is then carried onto the note. An annotation that
+    stayed on the author's words, or was cut back to them, covers a part of what
+    it covered before.
+    """
+    before_text = ContentAnnotation.text_from_html(before["content"])
+    after_text = ContentAnnotation.text_from_html(after["content"])
+    covered_before = {
+        saved["id"]: before_text[saved["global_start_offset"] : saved["global_end_offset"]]
+        for saved in before["annotations"]
+        if saved["global_start_offset"] >= 0
+    }
+    moved = []
+    for annotation in node.annotations.filter(id__in=covered_before, global_start_offset__gte=0):
+        covered = after_text[annotation.global_start_offset : annotation.global_end_offset].strip()
+        if not covered or covered not in covered_before[annotation.id]:
+            annotation.global_start_offset = annotation.global_end_offset = -1
+            moved.append(annotation)
+    if moved:
+        bulk_update_with_history(
+            moved,
+            ContentAnnotation,
+            ["global_start_offset", "global_end_offset"],
+            default_change_reason=reason,
+        )
 
 
 def apply_staff_edit(staff_edit, decisions, dry_run=False, progress=iter):

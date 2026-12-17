@@ -225,6 +225,41 @@ def test_keep_annotations_shifts_them_and_revert_restores_them(staff_edit, annot
     assert annotation_values(node) == original_annotations
 
 
+def test_annotation_on_removed_text_is_not_carried_onto_the_note(staff_edit, annotations_factory):
+    # the removed passage and the note share words, which a character-by-character
+    # comparison of the two texts pairs up
+    note = "<p>Model Penal Code § 2.02 appeared here under a license. Read the section at the source.</p>"
+    html = (
+        "<p>My [highlight]introduction[/highlight] to the section.</p>"
+        "<blockquote><p>Model Penal Code § 2.02. [highlight]A person is not guilty of an offense unless he"
+        " acted purposely[/highlight], knowingly, [note mine]recklessly or negligently[/note], as the law"
+        " may require, with respect to each material element of the offense. Read the section.</p></blockquote>"
+        "<p>My questions.</p>"
+    )
+    _, node = annotations_factory("TextBlock", html)
+    original = node.resource.content
+    original_annotations = annotation_values(node)
+    start = original.index("<blockquote>")
+    end = original.index("</blockquote>") + len("</blockquote>")
+
+    apply_staff_edit(
+        staff_edit,
+        decisions_for("content", original, original[:start] + note + original[end:], "keep"),
+    )
+
+    node = reload(node)
+    text = ContentAnnotation.text_from_html(node.resource.content)
+    assert [
+        text[first:last] if first >= 0 else None for _, _, first, last in annotation_values(node)
+    ] == ["introduction", None, None]
+
+    revert_item(node.staff_edit_item_id)
+
+    node = reload(node)
+    assert node.resource.content == original
+    assert annotation_values(node) == original_annotations
+
+
 def test_span_replaced_by_a_note_keeps_the_annotations_around_it(staff_edit, annotations_factory):
     html = (
         "<p>[highlight]My[/highlight] introduction to the rule, which [note straddle]ends here.</p>"
