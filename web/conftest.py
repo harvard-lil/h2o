@@ -1,4 +1,5 @@
 import inspect
+import json
 import os
 import re
 from collections import defaultdict
@@ -59,9 +60,11 @@ from main.models import (
     LiveSettings,
     Resource,
     Section,
+    StaffEdit,
     TextBlock,
     User,
 )
+from main.staff_edits import apply_staff_edit, load_decisions, sha256_hex
 from main.utils import re_split_offsets
 
 # This file defines test fixtures available to all tests.
@@ -694,6 +697,50 @@ def draft_casebook(casebook_factory):
     casebook = casebook_factory()
     draft = casebook.make_draft()
     return draft
+
+
+@pytest.fixture
+def staff_edited_resource(annotations_factory):
+    """
+    A TextBlock resource in a published casebook, after H2O staff replaced its text
+    and its headnote. The text had a highlight and a note, which were deleted with it.
+
+    >>> resource = getfixture('staff_edited_resource')
+    >>> item = resource.staff_edit_item
+    >>> assert item.before["content"] != resource.resource.content == item.after["content"]
+    >>> assert item.before["headnote"] != resource.headnote == item.after["headnote"]
+    >>> assert len(item.before["annotations"]) == 2 and not resource.annotations.exists()
+    """
+    casebook, resource = annotations_factory(
+        "TextBlock",
+        "<p>[highlight]Earlier[/highlight] text of the block. [note Compare § 2]It ran[/note] on.</p>",
+    )
+    resource.headnote = "<p>Earlier headnote.</p>"
+    resource.save()
+    staff_edit = StaffEdit.objects.create(
+        slug="example-edit",
+        title="Example edit",
+        public_message="This text was replaced with links to the source.",
+        help_url="https://example.com/about-this-edit",
+    )
+    decisions = load_decisions(
+        json.dumps(row)
+        for row in [
+            {
+                "field": "content",
+                "sha256": sha256_hex(resource.resource.content),
+                "replacement": "<p>Read this text at the source.</p>",
+                "annotations": "delete",
+            },
+            {
+                "field": "headnote",
+                "sha256": sha256_hex(resource.headnote),
+                "replacement": "<p>Replacement headnote.</p>",
+            },
+        ]
+    )
+    apply_staff_edit(staff_edit, decisions)
+    return Resource.objects.get(pk=resource.pk)
 
 
 @pytest.fixture

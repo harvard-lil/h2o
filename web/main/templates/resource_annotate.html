@@ -31,6 +31,7 @@
             <h1 class="title">{{ resource.title }}</h1>
         </header>
         {% include 'includes/action_buttons.html' with content=resource %}
+        {% include 'includes/staff_edit_notice.html' with content=resource %}
         {% include 'includes/headnote.html' with content=resource %}
         {% if resource.resource_type == 'LegalDocument' %}
         {% include resource.resource.header_template with legal_doc=resource.resource %}

@@ -1,0 +1,87 @@
+{% extends 'base.html' %}
+{% load safe_content %}
+
+{% block page_title %}Previous version: {{ before.title }} | {{ casebook.title }}{% endblock %}
+
+{% block mainContent %}
+<section class="casebook staff-edit-prior-version">
+  <div class="content">
+    <div class="casebook-inner">
+      <div class="top-strip"></div>
+      <header class="casebook-header">
+        <div class="casebook-title">
+          {{ casebook.title }}
+        </div>
+      </header>
+      <header class="content">
+        {% include 'includes/breadcrumbs.html' with content=node %}
+        <h1 class="title" v-pre>{{ before.title }}</h1>
+      </header>
+
+      <section class="staff-edit-notice" role="note" aria-label="Previous version" v-pre>
+        <p>
+          <strong>Previous version.</strong>
+          This is what this page held before H2O staff edited it on {{ item.created_at|date:"F j, Y" }}.
+          Readers see <a href="{{ node.get_absolute_url }}">the current version</a>;
+          only editors of this casebook can open this page.
+        </p>
+        <p>
+          {{ item.staff_edit.public_message|linebreaksbr }}
+          {% if item.staff_edit.help_url %}
+            <a href="{{ item.staff_edit.help_url }}">More information</a>
+          {% endif %}
+        </p>
+        {% if staff_edit_state == "restored" %}
+          <p>
+            This page holds this version again{% if item.reverted_at %}: H2O staff restored it on {{ item.reverted_at|date:"F j, Y" }}{% endif %}.
+          </p>
+        {% elif staff_edit_state == "changed" %}
+          <p>
+            This page has been edited since.
+            {% if item.reverted_at %}
+              H2O staff reversed the edit on {{ item.reverted_at|date:"F j, Y" }} and left this page as it was, because it had been edited by then.
+            {% endif %}
+          </p>
+        {% endif %}
+      </section>
+
+      {% if has_headnote %}
+        <h2 class="staff-edit-prior-heading">Headnote before the edit</h2>
+        <section class="headnote staff-edit-prior-headnote" v-pre>
+          {{ before.headnote|safe_headnote }}
+        </section>
+      {% endif %}
+
+      {% if has_content %}
+        <h2 class="staff-edit-prior-heading">Text before the edit</h2>
+        <section class="resource staff-edit-prior-content" v-pre>
+          {{ before.content|safe_headnote }}
+        </section>
+
+        {% if annotations %}
+          <h2 class="staff-edit-prior-heading">Annotations before the edit</h2>
+          <section class="staff-edit-prior-annotations" v-pre>
+            <p>
+              {% if annotations_deleted %}
+                These annotations were attached to the text above and were removed with it.
+              {% else %}
+                These annotations were kept and moved to fit the edited text. They are listed as they were before the edit.
+              {% endif %}
+            </p>
+            <ul>
+              {% for annotation in annotations %}
+                <li>
+                  <span class="staff-edit-prior-annotation-kind">{{ annotation.kind_label }}</span>{% if annotation.passage %}: <q>{{ annotation.passage }}</q>{% endif %}
+                  {% if annotation.content %}
+                    <div class="staff-edit-prior-annotation-content">{{ annotation.content }}</div>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          </section>
+        {% endif %}
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}
