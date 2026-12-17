@@ -477,16 +477,107 @@ def export_node(
     )
 
 
+def _print_staff_edit_outcomes(outcomes, report):
+    from main.staff_edits import summarize, write_report
+
+    for status, state, count in summarize(outcomes):
+        print(f"{count:>8}  {status}  [{state or 'no casebook'}]")
+    if not outcomes:
+        print("No matching nodes.")
+    if report:
+        write_report(outcomes, report)
+        print(f"Wrote {len(outcomes)} rows to {report}")
+
+
 @task
 @setup_django
-def populate_ali_licensed(ctx):
+def staff_edit_create(ctx, slug, title, message, help_url=""):
     """
-    Retroactively update ContentNode's 'ali_licensed' field
+    Create the StaffEdit record that `staff-edit-apply` attaches its changes to.
+    `message` is the plain-text explanation shown on each node the edit changes.
     """
-    from main.models import ContentNode
+    from main.models import StaffEdit
 
-    for node in tqdm(ContentNode.objects.iterator()):
-        is_licensed = bool(node.get_ali_license_text())
-        if node.ali_licensed is not is_licensed:
-            node.ali_licensed = is_licensed
-            node.save(update_fields=["ali_licensed"])
+    staff_edit = StaffEdit.objects.create(
+        slug=slug, title=title, public_message=message, help_url=help_url
+    )
+    print(f"Created staff edit {staff_edit.slug} (id {staff_edit.id})")
+
+
+@task
+@setup_django
+def staff_edit_apply(ctx, slug, decisions, dry_run=False, report=None):
+    """
+    Replace authors' text as listed in a decision file, in every casebook state,
+    keeping what was replaced in a StaffEditItem per node.
+
+    `decisions` is a path to a file with one JSON object per line; see
+    main/staff_edits.py for the format. Running this again changes only nodes
+    that match a decision and that this staff edit has not edited before; a block
+    whose author put the text back is reported and left alone. With --dry-run, report
+    what would change and write nothing. --report writes a CSV row per node.
+
+    Afterwards run `invoke refresh-fts-index` so casebook search reflects the change.
+    """
+    from main.models import StaffEdit
+    from main.staff_edits import apply_staff_edit, load_decisions
+
+    staff_edit = StaffEdit.objects.get(slug=slug)
+    with open(decisions) as f:
+        parsed = load_decisions(f)
+    outcomes = apply_staff_edit(staff_edit, parsed, dry_run=dry_run, progress=tqdm)
+    _print_staff_edit_outcomes(outcomes, report)
+
+
+@task
+@setup_django
+def staff_edit_revert(ctx, slug, node_id=None, dry_run=False, report=None):
+    """
+    Put back the text a staff edit replaced. A node whose text has changed since
+    the staff edit is left alone and reported.
+
+    Without --node-id this undoes the whole edit, which can then be applied again.
+    With --node-id it restores one block, as at its author's request, and that
+    block stays exempt from later runs of this staff edit.
+    """
+    from main.models import StaffEdit
+    from main.staff_edits import revert_staff_edit
+
+    staff_edit = StaffEdit.objects.get(slug=slug)
+    outcomes = revert_staff_edit(
+        staff_edit,
+        node_id=int(node_id) if node_id is not None else None,
+        dry_run=dry_run,
+        progress=tqdm,
+    )
+    _print_staff_edit_outcomes(outcomes, report)
+
+
+@task
+@setup_django
+def staff_edit_candidates(ctx, output, title_regex=None, node_ids=None):
+    """
+    List the distinct text and headnote values held by a set of nodes, with the
+    sha256 a decision file would name for each, as JSON lines in `output`. This
+    reads only; it is the starting point for writing a decision file.
+
+    Choose the nodes with --title-regex (a PostgreSQL regular expression, matched
+    without regard to case), with --node-ids (a file of node ids, one per line),
+    or with both, which selects nodes that match either.
+
+    The output holds authors' text. Keep it out of the repository.
+    """
+    from main.staff_edits import collect_candidates, select_nodes, write_candidates
+
+    ids = None
+    if node_ids:
+        with open(node_ids) as f:
+            ids = [int(line) for line in f if line.strip()]
+    rows = collect_candidates(select_nodes(title_regex=title_regex, node_ids=ids))
+    write_candidates(rows, output)
+    for name in ("content", "headnote"):
+        matching = [row for row in rows if row["field"] == name]
+        print(
+            f"{len(matching):>8} distinct {name} values on {sum(r['nodes'] for r in matching)} nodes"
+        )
+    print(f"Wrote {len(rows)} rows to {output}")

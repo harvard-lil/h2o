@@ -1,15 +1,17 @@
 # type: ignore
+import json
+
 from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin, GroupAdmin
 from django.core.mail import send_mail
 from django.core.paginator import Paginator
-from django.db.models import Count, JSONField
+from django.db.models import Count, JSONField, Q
 from django.forms.models import BaseInlineFormSet
 from django.http import HttpResponseRedirect
 from django.urls import path, reverse
-from django.utils.html import format_html
+from django.utils.html import format_html, format_html_join
 from django.utils.safestring import mark_safe
 from django_json_widget.widgets import JSONEditorWidget
 from simple_history.admin import SimpleHistoryAdmin
@@ -29,6 +31,8 @@ from .models import (
     LegalDocument,
     LegalDocumentSource,
     LiveSettings,
+    StaffEdit,
+    StaffEditItem,
     Tag,
     User,
 )
@@ -447,6 +451,7 @@ class ContentNodeAdmin(BaseAdmin, SimpleHistoryAdmin):
         "resource_type",
         "ordinals",
         "display_ordinals",
+        "staff_edit_item_link",
     ]
     list_select_related = ["casebook"]
     list_display = [
@@ -476,6 +481,7 @@ class ContentNodeAdmin(BaseAdmin, SimpleHistoryAdmin):
         "updated_at",
         "does_display_ordinals",
         "is_instructional_material",
+        "staff_edit_item_link",
     ]
     raw_id_fields = ["casebook"]
     inlines = [AnnotationInline]
@@ -487,6 +493,11 @@ class ContentNodeAdmin(BaseAdmin, SimpleHistoryAdmin):
         return edit_link(obj.casebook, True)
 
     casebook_link.short_description = "casebook"
+
+    def staff_edit_item_link(self, obj):
+        return edit_link(obj.staff_edit_item, True) or "-"
+
+    staff_edit_item_link.short_description = "staff edit"
 
     def save_model(self, request, obj, form, *args, **kwargs):
         """If either of the node-numbering options have been toggled this session, update the
@@ -904,6 +915,180 @@ class CommonTitleAdmin(BaseAdmin):
         return Casebook.objects.filter(common_title_id=instance.pk).count()
 
 
+class StaffEditAdmin(BaseAdmin):
+    """
+    The occasions on which staff changed authors' content. Records are created and
+    applied with the `staff-edit-*` invoke tasks; here the wording readers see can
+    be corrected.
+    """
+
+    list_display = ["id", "slug", "title", "created_at", "item_count", "reverted_count"]
+    fields = [
+        "slug",
+        "title",
+        "public_message",
+        "help_url",
+        "created_by",
+        "created_at",
+        "updated_at",
+        "items_link",
+    ]
+    readonly_fields = ["slug", "created_by", "created_at", "updated_at", "items_link"]
+    ordering = ("-id",)
+
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(
+                item_count=Count("items"),
+                reverted_count=Count("items", filter=Q(items__reverted_at__isnull=False)),
+            )
+        )
+
+    def item_count(self, obj):
+        return obj.item_count
+
+    item_count.short_description = "nodes edited"
+
+    def reverted_count(self, obj):
+        return obj.reverted_count
+
+    reverted_count.short_description = "reverted"
+
+    def items_link(self, obj):
+        url = reverse("admin:main_staffedititem_changelist")
+        label = "1 node edited" if obj.item_count == 1 else f"{obj.item_count} nodes edited"
+        return format_html('<a href="{}?staff_edit__id__exact={}">→{}</a>', url, obj.id, label)
+
+    items_link.short_description = "items"
+
+
+class StaffEditItemRevertedFilter(admin.SimpleListFilter):
+    title = "reverted"
+    parameter_name = "reverted"
+
+    def lookups(self, request, model_admin):
+        return (("yes", "Reverted"), ("no", "Not reverted"))
+
+    def queryset(self, request, queryset):
+        if self.value() in ("yes", "no"):
+            return queryset.filter(reverted_at__isnull=self.value() == "no")
+
+
+class StaffEditItemNodeIdFilter(InputFilter):
+    parameter_name = "node"
+    title = "Node (by ID)"
+
+    def queryset(self, request, queryset):
+        value = self.value()
+        if value:
+            return queryset.filter(node_id=value)
+
+
+PRE = '<pre style="white-space: pre-wrap; max-width: 60em">{}</pre>'
+
+
+class StaffEditItemAdmin(BaseAdmin):
+    """
+    What one staff edit replaced on one node. Read-only: an item is the record of
+    what an author's content held, and is undone with `invoke staff-edit-revert`.
+    """
+
+    list_display = [
+        "id",
+        "staff_edit",
+        "node_id",
+        "casebook_id",
+        "casebook_state",
+        "fields_changed",
+        "created_at",
+        "reverted_at",
+    ]
+    list_select_related = ["staff_edit"]
+    list_filter = [
+        "staff_edit",
+        "casebook_state",
+        StaffEditItemRevertedFilter,
+        CasebookIdFilter,
+        StaffEditItemNodeIdFilter,
+    ]
+    fields = [
+        "staff_edit",
+        "node_link",
+        "casebook_link",
+        "casebook_state",
+        "ordinals",
+        "created_at",
+        "reverted_at",
+        "current_nodes",
+        "before_display",
+        "after_display",
+    ]
+    readonly_fields = fields
+    ordering = ("-id",)
+    paginator = FasterAdminPaginator
+    show_full_result_count = False
+
+    STATE_LABELS = {
+        "held": "as staff left it",
+        "restored": "holds the earlier version again",
+        "changed": "edited since",
+    }
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def fields_changed(self, obj):
+        return ", ".join(name for name in ("content", "headnote") if name in obj.after)
+
+    fields_changed.short_description = "fields"
+
+    # The item's node and casebook are unconstrained references to rows their owners
+    # can delete, so they are looked up rather than followed.
+
+    def node_link(self, obj):
+        node = ContentNode.objects.filter(pk=obj.node_id).first()
+        return edit_link(node, True) or f"{obj.node_id} (deleted)"
+
+    node_link.short_description = "node edited"
+
+    def casebook_link(self, obj):
+        casebook = Casebook.objects.filter(pk=obj.casebook_id).first()
+        return edit_link(casebook, True) or f"{obj.casebook_id} (deleted)"
+
+    casebook_link.short_description = "casebook at the time"
+
+    def node_state_label(self, node):
+        state = node.staff_edit_state()
+        if state == "held" and node.staff_edit_notice_hidden:
+            return "as staff left it; its editors have hidden the notice from readers"
+        return self.STATE_LABELS[state]
+
+    def current_nodes(self, obj):
+        nodes = ContentNode.objects.filter(staff_edit_item=obj).order_by("id")
+        return (
+            format_html_join(
+                mark_safe("<br>"),
+                "{} ({})",
+                ((edit_link(n, True), self.node_state_label(n)) for n in nodes),
+            )
+            or "-"
+        )
+
+    current_nodes.short_description = "nodes that point at this item"
+
+    def before_display(self, obj):
+        return format_html(PRE, json.dumps(obj.before, indent=2, ensure_ascii=False))
+
+    before_display.short_description = "before"
+
+    def after_display(self, obj):
+        return format_html(PRE, json.dumps(obj.after, indent=2, ensure_ascii=False))
+
+    after_display.short_description = "after"
+
+
 class LiveSettingsAdmin(BaseAdmin):
     readonly_fields = []
     list_select_related = []
@@ -928,6 +1113,8 @@ admin_site.register(LegalDocumentSource, LegalDocumentSourceAdmin)
 admin_site.register(LegalDocument, LegalDocumentAdmin)
 admin_site.register(CommonTitle, CommonTitleAdmin)
 admin_site.register(LiveSettings, LiveSettingsAdmin)
+admin_site.register(StaffEdit, StaffEditAdmin)
+admin_site.register(StaffEditItem, StaffEditItemAdmin)
 admin_site.register(Tag, TagAdmin)
 admin_site.register(CasebookTag, CasebookTagAdmin)
 admin_site.register(Group, GroupAdmin)

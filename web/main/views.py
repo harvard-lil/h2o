@@ -91,6 +91,7 @@ from .serializers import (
     UpdateAnnotationSerializer,
     manually_serialize_content_query,
 )
+from .staff_edits import prior_version_context, set_notice_hidden
 from .storages import get_s3_storage
 from .test.test_permissions_helpers import (
     directly_editable_resource,
@@ -2625,6 +2626,93 @@ def annotate_resource(request, casebook, resource):
             ),
         },
     )
+
+
+@perms_test(
+    {
+        "args": ["staff_edited_resource.casebook", "staff_edited_resource"],
+        "results": {
+            200: ["staff_edited_resource.testing_editor", "admin_user"],
+            "login": [None],
+            403: ["other_user"],
+        },
+    },
+    {
+        "args": ["full_casebook", "full_casebook.resources.first"],
+        "results": {404: ["full_casebook.testing_editor"]},
+    },
+)
+@hydrate_params
+@user_has_perm("node", "viewable_by")
+def staff_edit_prior_version(request, casebook, node):
+    """
+    Show what a section or resource held before H2O staff edited it. The page is for
+    the casebook's editors; see StaffEditItem.prior_version_visible_to. Readers of
+    the node get the notice in includes/staff_edit_notice.html and no link here.
+
+    See main/test/test_staff_edits.py
+    """
+    item = node.staff_edit_item
+    if item is None:
+        raise Http404
+    if not item.prior_version_visible_to(request.user):
+        return login_required_response(request)
+    return render(
+        request,
+        "staff_edit_prior_version.html",
+        {
+            "casebook": casebook,
+            "node": node,
+            "staff_edit_state": node.staff_edit_state(),
+            **prior_version_context(item),
+        },
+    )
+
+
+@perms_test(
+    {
+        "method": "post",
+        "args": ["staff_edited_resource.casebook", "staff_edited_resource"],
+        "results": {
+            403: ["staff_edited_resource.testing_editor", "other_user"],
+            "login": [None],
+        },
+    },
+    {
+        "method": "post",
+        "args": ["full_private_casebook", "full_private_casebook.resources.first"],
+        "results": {
+            400: ["full_private_casebook.testing_editor"],
+            "login": [None],
+            403: ["other_user"],
+        },
+    },
+)
+@require_POST
+@hydrate_params
+@user_has_perm("casebook", "directly_editable_by")
+def staff_edit_notice(request, casebook, node):
+    """
+    Let the editors of a casebook stop its readers being shown the notice that H2O
+    staff edited a node, or show it to them again. `hidden` is "true" or "false";
+    `scope` is "node" for this node or "casebook" for every node of the casebook
+    that staff have edited.
+
+    The casebook has to be one its editors change directly. The editors of a
+    published casebook make the choice in a draft, and it takes effect when they
+    publish, as their other changes do.
+
+    See main/test/test_staff_edits.py
+    """
+    hidden = request.POST.get("hidden")
+    scope = request.POST.get("scope")
+    if hidden not in ("true", "false") or scope not in ("node", "casebook"):
+        return HttpResponseBadRequest("Expected hidden=true|false and scope=node|casebook.")
+    nodes = (
+        casebook.contents.all() if scope == "casebook" else ContentNode.objects.filter(pk=node.pk)
+    )
+    set_notice_hidden(nodes, hidden == "true")
+    return redirect(node.get_edit_or_absolute_url(editing=True))
 
 
 @perms_test(patch_directly_editable_resource)

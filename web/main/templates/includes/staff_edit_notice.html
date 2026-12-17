@@ -1,0 +1,97 @@
+{% load call_method %}
+{% comment %}
+  Notice on a node that H2O staff have edited. Pass the node as `content`.
+
+  While the node holds exactly what staff stored, everyone who can see it is told
+  so, unless the casebook's editors have hidden the notice from readers. Once its
+  author has edited it again, or the earlier text is back, the text is the
+  author's and readers are told nothing. In each case where readers see nothing,
+  the casebook's editors get one line that opens to the details.
+
+  The link to what the node held before the edit is shown only to the people
+  StaffEditItem.prior_version_visible_to allows. The buttons that hide and show
+  the notice appear where the casebook is edited directly; see views.staff_edit_notice.
+{% endcomment %}
+{% with item=content.staff_edit_item %}
+  {% if item %}
+    {% call_method content 'staff_edit_state' as staff_edit_state %}
+    {% call_method item 'prior_version_visible_to' request.user as prior_version_visible %}
+    {% call_method content 'editable_by' request.user as is_editor %}
+    {% call_method content 'directly_editable_by' request.user as can_set_visibility %}
+    {% if staff_edit_state == "held" and not content.staff_edit_notice_hidden %}
+      <section class="staff-edit-notice" role="note" aria-label="Edited by H2O staff" v-pre>
+        <p>
+          <strong>Edited by H2O staff on {{ item.created_at|date:"F j, Y" }}.</strong>
+          {{ item.staff_edit.public_message|linebreaksbr }}
+          {% if item.staff_edit.help_url %}
+            <a href="{{ item.staff_edit.help_url }}">More information</a>
+          {% endif %}
+        </p>
+        {% if prior_version_visible %}
+          <p>
+            <a class="staff-edit-prior-version-link" href="{% url 'staff_edit_prior_version' content.casebook content %}">See the previous version</a>
+            (only editors of this casebook can open it)
+          </p>
+        {% endif %}
+        {% if can_set_visibility %}
+          <form class="staff-edit-notice-actions" method="post" action="{% url 'staff_edit_notice' content.casebook content %}">
+            {% csrf_token %}
+            <input type="hidden" name="hidden" value="true">
+            <button type="submit" name="scope" value="node">Hide this note from readers</button>
+            <button type="submit" name="scope" value="casebook">Hide all such notes in this casebook</button>
+          </form>
+        {% elif is_editor %}
+          <p class="staff-edit-notice-hint">To hide this note from readers, revise the casebook.</p>
+        {% endif %}
+      </section>
+    {% elif staff_edit_state == "held" and is_editor %}
+      <details class="staff-edit-notice staff-edit-notice-past" v-pre>
+        <summary>H2O staff edited this block. The note is hidden from readers.</summary>
+        <p>
+          Edited on {{ item.created_at|date:"F j, Y" }}.
+          {{ item.staff_edit.public_message|linebreaksbr }}
+          {% if item.staff_edit.help_url %}
+            <a href="{{ item.staff_edit.help_url }}">More information</a>
+          {% endif %}
+        </p>
+        {% if prior_version_visible %}
+          <p>
+            <a class="staff-edit-prior-version-link" href="{% url 'staff_edit_prior_version' content.casebook content %}">See the previous version</a>
+            (only editors of this casebook can open it)
+          </p>
+        {% endif %}
+        {% if can_set_visibility %}
+          <form class="staff-edit-notice-actions" method="post" action="{% url 'staff_edit_notice' content.casebook content %}">
+            {% csrf_token %}
+            <input type="hidden" name="hidden" value="false">
+            <button type="submit" name="scope" value="node">Show this note to readers</button>
+            <button type="submit" name="scope" value="casebook">Show all such notes in this casebook</button>
+          </form>
+        {% else %}
+          <p class="staff-edit-notice-hint">To show this note to readers, revise the casebook.</p>
+        {% endif %}
+      </details>
+    {% elif staff_edit_state != "held" and prior_version_visible %}
+      <details class="staff-edit-notice staff-edit-notice-past" v-pre>
+        <summary>H2O staff edited an earlier version of this block.</summary>
+        <p>
+          Edited on {{ item.created_at|date:"F j, Y" }}.
+          {{ item.staff_edit.public_message|linebreaksbr }}
+          {% if item.staff_edit.help_url %}
+            <a href="{{ item.staff_edit.help_url }}">More information</a>
+          {% endif %}
+        </p>
+        <p>
+          {% if staff_edit_state == "restored" %}
+            The block holds the earlier version again.
+          {% else %}
+            The block has been edited since.
+          {% endif %}
+          Readers are not shown this note.
+          <a class="staff-edit-prior-version-link" href="{% url 'staff_edit_prior_version' content.casebook content %}">See the previous version</a>
+          (only editors of this casebook can open it)
+        </p>
+      </details>
+    {% endif %}
+  {% endif %}
+{% endwith %}
