@@ -24,9 +24,13 @@
                     <ul>
                         {% for log_entry in log_cluster %}
                         <li>
+                            {% if log_entry.staff_edit %}
+                            {% include "includes/staff_edit_history_entry.html" with entry=log_entry %}
+                            {% else %}
                             <span class="history-entry">
                                 {{ log_entry.description_line }}
                             </span>
+                            {% endif %}
                         </li>
                         {% endfor %}
                     </ul>

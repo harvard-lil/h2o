@@ -225,6 +225,41 @@ def test_keep_annotations_shifts_them_and_revert_restores_them(staff_edit, annot
     assert annotation_values(node) == original_annotations
 
 
+def test_annotation_on_removed_text_is_not_carried_onto_the_note(staff_edit, annotations_factory):
+    # the removed passage and the note share words, which a character-by-character
+    # comparison of the two texts pairs up
+    note = "<p>Model Penal Code § 2.02 appeared here under a license. Read the section at the source.</p>"
+    html = (
+        "<p>My [highlight]introduction[/highlight] to the section.</p>"
+        "<blockquote><p>Model Penal Code § 2.02. [highlight]A person is not guilty of an offense unless he"
+        " acted purposely[/highlight], knowingly, [note mine]recklessly or negligently[/note], as the law"
+        " may require, with respect to each material element of the offense. Read the section.</p></blockquote>"
+        "<p>My questions.</p>"
+    )
+    _, node = annotations_factory("TextBlock", html)
+    original = node.resource.content
+    original_annotations = annotation_values(node)
+    start = original.index("<blockquote>")
+    end = original.index("</blockquote>") + len("</blockquote>")
+
+    apply_staff_edit(
+        staff_edit,
+        decisions_for("content", original, original[:start] + note + original[end:], "keep"),
+    )
+
+    node = reload(node)
+    text = ContentAnnotation.text_from_html(node.resource.content)
+    assert [
+        text[first:last] if first >= 0 else None for _, _, first, last in annotation_values(node)
+    ] == ["introduction", None, None]
+
+    revert_item(node.staff_edit_item_id)
+
+    node = reload(node)
+    assert node.resource.content == original
+    assert annotation_values(node) == original_annotations
+
+
 def test_span_replaced_by_a_note_keeps_the_annotations_around_it(staff_edit, annotations_factory):
     html = (
         "<p>[highlight]My[/highlight] introduction to the rule, which [note straddle]ends here.</p>"
@@ -746,7 +781,11 @@ def test_staff_edit_is_in_the_casebook_history_until_reverted(client, staff_edit
 
     check_response(
         client.get(history_url),
-        content_includes=[f"H2O staff edited <a href='{node.get_absolute_url()}'>{node.title}</a>"],
+        content_includes=[
+            "H2O staff edited 1 section: Example edit",
+            '<a href="https://example.com/about-this-edit">more information</a>',
+            f'<a href="{node.get_absolute_url()}">{node.title}</a>',
+        ],
     )
     # a staff edit is not counted as the author updating the casebook
     assert casebook.last_updated is None
@@ -755,6 +794,43 @@ def test_staff_edit_is_in_the_casebook_history_until_reverted(client, staff_edit
 
     assert staff_edit_log(casebook) == []
     check_response(client.get(history_url), content_excludes=["H2O staff edited"])
+
+
+def test_history_has_one_entry_for_a_staff_edit_with_its_nodes_in_book_order(
+    client, staff_edit, full_casebook_parts
+):
+    casebook, section, *_ = full_casebook_parts
+    resources = list(casebook.contents.filter(resource_type="TextBlock").order_by("ordinals"))
+    assert len(resources) > 1
+    # edited last to first, so that the order of the log is not the order of the book
+    for node in reversed([*resources, section]):
+        node.headnote = f"<p>Licensed headnote {node.id}</p>"
+        node.save()
+        apply_staff_edit(staff_edit, decisions_for("headnote", node.headnote))
+    # a staff edit whose node no longer points at it, and an author's change on the same day
+    unlinked = casebook.contents.exclude(staff_edit_item__isnull=False).order_by("ordinals").first()
+    CasebookEditLog.objects.create(casebook=casebook, content=unlinked, change="StaffEdit")
+    CasebookEditLog.objects.create(casebook=casebook, content=section, change="Edited")
+    edited = sorted([*resources, section], key=lambda node: node.ordinals)
+
+    [today, *_] = casebook.grouped_edit_log
+    [entry] = [e for e in today if not isinstance(e, CasebookEditLog)]
+    assert entry.staff_edit == staff_edit
+    assert [node.id for node in entry.nodes] == [node.id for node in edited]
+    assert {(e.change, e.content_id) for e in today if isinstance(e, CasebookEditLog)} >= {
+        ("StaffEdit", unlinked.id),
+        ("Edited", section.id),
+    }
+
+    response = client.get(reverse("casebook_history", args=[casebook]))
+    page = response.content.decode()
+    assert page.count("H2O staff edited") == 2
+    assert f"H2O staff edited {len(edited)} sections: License ended" in page
+    assert f"H2O staff edited <a href='{unlinked.get_absolute_url()}'>{unlinked.title}</a>" in page
+    links = [page.index(f'<a href="{node.get_absolute_url()}">') for node in edited]
+    assert links == sorted(links)
+    for node in edited:
+        assert f'<span class="staff-edit-history-ordinal">{node.ordinal_string()}</span>' in page
 
 
 def test_each_side_of_a_draft_gets_a_history_entry(staff_edit, full_casebook_parts_with_draft):

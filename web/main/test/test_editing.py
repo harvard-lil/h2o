@@ -273,3 +273,25 @@ def test_save_button_only_on_edit_forms(full_private_casebook, client, page):
     assert audit_button.attrib.get(":no-save", "false") == (
         "true" if page == "annotate" else "false"
     )
+
+
+def test_text_without_annotations_is_saved_without_comparing(annotations_factory, monkeypatch):
+    """
+    Moving annotations means comparing the old text with the new, which is slow
+    for long texts. A block with no annotations is saved without that comparison.
+    """
+    _, node = annotations_factory("TextBlock", "<p>Some text.</p>")
+
+    def compared(*args, **kwargs):
+        raise AssertionError("the texts were compared")
+
+    monkeypatch.setattr("main.models.AnnotationUpdater", compared)
+    node.resource.content = "<p>Other text entirely.</p>"
+    node.resource.save()
+    node.resource.refresh_from_db()
+    assert node.resource.content == "<p>Other text entirely.</p>"
+
+    _, annotated = annotations_factory("TextBlock", "<p>[highlight]Some[/highlight] text.</p>")
+    annotated.resource.content = "<p>Other text entirely.</p>"
+    with pytest.raises(AssertionError, match="the texts were compared"):
+        annotated.resource.save()
