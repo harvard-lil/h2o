@@ -799,6 +799,9 @@ class ContentAnnotation(TimestampedModel, BigPkModel):
 
         See AnnotatedModel for tests.
         """
+        if not queryset.exists():
+            # Comparing the two texts costs far more than this query does.
+            return
         before = cls.text_from_html(before_html)
         after = cls.text_from_html(after_html)
         if before == after:
@@ -1517,8 +1520,22 @@ class ContentNode(
         help_text="This content should only be made available on the front end to verified professors",
     )
 
-    # Indicates whether node includes material licensed by the American Law Institute
-    ali_licensed = models.BooleanField(default=False)
+    # The most recent change H2O staff made to this node's text or headnote, if any.
+    # Clones and drafts copy this field, so a copy made after the edit points at the
+    # same record as the node it was copied from. The field stays set when the
+    # author edits the node afterwards: it is then the record of what happened, and
+    # it keeps the same staff edit from being applied to the node a second time.
+    staff_edit_item = models.ForeignKey(
+        "StaffEditItem",
+        on_delete=models.SET_NULL,
+        blank=True,
+        null=True,
+        related_name="nodes",
+    )
+    # The casebook's editors may stop readers being shown the notice of
+    # staff_edit_item. Like the other fields it is copied into clones and drafts,
+    # and it goes back to False whenever staff_edit_item is set or cleared.
+    staff_edit_notice_hidden = models.BooleanField(default=False)
 
     @classmethod
     def nodes_for_user_by_casebook(
@@ -1680,38 +1697,32 @@ class ContentNode(
             return rich_text_export(self.resource.content, request=request, id_prefix=str(self.id))
         return self.resource.content
 
-    def get_ali_license_text(self):
-        """Returns custom license text if title contains all items of the match_words list
-
-        >>> node = getfixture('content_node')
-        >>> # title including both items in the form of single word strings
-        >>> node.title = 'Restatement (Third) of Property (Servitudes) Notes and Questions'
-        >>> assert node.get_ali_license_text() == 'Restatement of the Law, Property, copyright @ 1977-2023 by the American Law Institute. Reproduced with permission, not as part of a Creative Commons license.'
-        >>> # title including both items in the form of one single word string and one multi-word string
-        >>> node.title = 'Excerpts from Restatement (First) and (Second) of Conflict of Laws'
-        >>> assert node.get_ali_license_text() == 'Restatement of the Law, Conflict of Laws, copyright @ 1971-2023 by the American Law Institute. Reproduced with permission, not as part of a Creative Commons license.'
-        >>> # title including both items in the form of two multi-word strings in lower case
-        >>> node.title = 'section from model penal code sexual assault and related offenses publication'
-        >>> assert node.get_ali_license_text() == 'Model Penal Code, Sexual Assault and Related Offenses, copyright @ 2021-2022 by the American Law Institute. Reproduced with permission, not as part of a Creative Commons license.'
-        >>> # title that only includes one of the words
-        >>> node.title = 'section from the principles of law publications'
-        >>> assert node.get_ali_license_text() == ''
-        >>> # title that doesn't include any of the words
-        >>> node.title = 'Text that does not include any of the match words'
-        >>> assert node.get_ali_license_text() == ''
+    def staff_edit_state(self) -> str:
         """
+        Where this node stands in relation to its staff_edit_item:
 
-        title = self.title.lower()
-        license_txt = ""
+        "" if staff have not edited it;
+        "held" if it holds exactly what the staff edit stored, in which case its
+        readers are shown the notice of edit;
+        "restored" if it holds exactly what it held before the edit;
+        "changed" if its author has edited it since.
 
-        for item in settings.ALI_MATERIALS:
-            if all(word in title for word in item["match_words"]):
-                license_txt = (
-                    f"{item['title']}, copyright @ {item['years']} by the American Law Institute. "
-                    f"Reproduced with permission, not as part of a Creative Commons license."
-                )
-                break
-        return license_txt
+        In the last two cases the text is the author's, and only the casebook's
+        editors are told about the staff edit.
+
+        See main/test/test_staff_edits.py
+        """
+        item = self.staff_edit_item
+        if item is None:
+            return ""
+        content = None
+        if self.resource_type == "TextBlock" and self.resource:
+            content = self.resource.content
+        if item.matches(item.after, self, content):
+            return "held"
+        if item.matches(item.before, self, content):
+            return "restored"
+        return "changed"
 
     @property
     def is_temporary(self):
@@ -1825,7 +1836,6 @@ class ContentNode(
         """
         cleanse_html_field(self, "headnote", True)
         self.headnote_doc_class = self.identify_headnote_type()
-        self.ali_licensed = bool(self.get_ali_license_text())
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
@@ -2614,6 +2624,8 @@ class CasebookEditLog(BigPkModel):
         EDITED = "Edited"
         ANNOTATED = "Annotated"
         ORIGINAL_PUBLISH = "First"
+        # A change made by H2O staff to the text or headnote of content. See StaffEdit.
+        STAFF_EDIT = "StaffEdit"
 
     change = models.CharField(max_length=10, choices=[(tag.value, tag.name) for tag in ChangeType])
     # This is a pointer to the content we direct people to on the history page.
@@ -2632,6 +2644,7 @@ class CasebookEditLog(BigPkModel):
                 self.ChangeType.EDITED.value: "Edited content that is no longer available.",
                 self.ChangeType.ANNOTATED.value: "Annotations changed on content that is no longer available.",
                 self.ChangeType.ORIGINAL_PUBLISH.value: "Casebook first published.",
+                self.ChangeType.STAFF_EDIT.value: "H2O staff edited content that is no longer available.",
             }.get(self.change, "")
         line = ""
         if self.change == CasebookEditLog.ChangeType.REMOVED.value:
@@ -2659,7 +2672,33 @@ class CasebookEditLog(BigPkModel):
             )
         elif self.change == CasebookEditLog.ChangeType.ORIGINAL_PUBLISH.value:
             line = "Casebook first published."
+        elif self.change == CasebookEditLog.ChangeType.STAFF_EDIT.value:
+            line = format_html(
+                "H2O staff edited <a href='{}'>{}</a>",
+                self.content.get_absolute_url(),
+                self.content.title,
+            )
         return mark_safe(line)
+
+
+class StaffEditHistoryEntry:
+    """
+    The entries one StaffEdit left in a casebook's change history on one day. The
+    history page shows them as a single entry that lists the edited nodes in the
+    order of the book. See Casebook.grouped_edit_log.
+    """
+
+    def __init__(self, staff_edit: "StaffEdit", entry_date: datetime):
+        self.staff_edit = staff_edit
+        self.entry_date = entry_date
+        self._nodes: dict[int, "ContentNode"] = {}
+
+    def add(self, node: "ContentNode") -> None:
+        self._nodes[node.pk] = node
+
+    @property
+    def nodes(self) -> list["ContentNode"]:
+        return sorted(self._nodes.values(), key=lambda node: node.ordinals)
 
 
 def cover_image_path(instance, filename):
@@ -3754,17 +3793,33 @@ class Casebook(EditTrackedModel, TimestampedModel, BigPkModel, TrackedCloneable)
 
     @property
     def grouped_edit_log(self):
-        # TODO document this method
+        """
+        The casebook's change history as the history page shows it: a list with one
+        item per day, newest first, each a list of that day's entries.
+
+        Within a day there is one CasebookEditLog for each title. Where a title has
+        several, an addition cancels a removal, and otherwise the change that comes
+        first in change_priority is kept. The staff edits of a day are not among
+        these: each StaffEdit has one StaffEditHistoryEntry holding every node it
+        changed. A staff edit whose node has been deleted, or no longer points at
+        the edit, stays an entry of its own.
+
+        See main/test/test_staff_edits.py
+        """
+
         def change_priority(entry):
             return [
                 CasebookEditLog.ChangeType.ORIGINAL_PUBLISH.value,
                 CasebookEditLog.ChangeType.ADDED.value,
                 CasebookEditLog.ChangeType.REMOVED.value,
+                CasebookEditLog.ChangeType.STAFF_EDIT.value,
                 CasebookEditLog.ChangeType.EDITED.value,
                 CasebookEditLog.ChangeType.ANNOTATED.value,
             ].index(entry.change)
 
-        qs = self.edit_log.order_by("-entry_date")
+        qs = self.edit_log.select_related("content__staff_edit_item__staff_edit").order_by(
+            "-entry_date"
+        )
         last_date = (None, None, None)
         results = []
         log_line = {}
@@ -3776,6 +3831,22 @@ class Casebook(EditTrackedModel, TimestampedModel, BigPkModel, TrackedCloneable)
                 results.append(list(log_line.values()))
                 log_line = {}
                 last_date = current_date
+            if (
+                entry.change == CasebookEditLog.ChangeType.STAFF_EDIT.value
+                and entry.content
+                and entry.content.staff_edit_item
+            ):
+                node = entry.content
+                if node.casebook_id == self.pk:
+                    # spares a query for each node when its link is built
+                    node.casebook = self
+                staff_edit = node.staff_edit_item.staff_edit
+                # a tuple, so that it cannot be taken for a title
+                key = ("staff edit", staff_edit.pk)
+                if key not in log_line:
+                    log_line[key] = StaffEditHistoryEntry(staff_edit, entry.entry_date)
+                log_line[key].add(node)
+                continue
             current_entry = log_line.get(entry.content and entry.content.title, None)
             if not current_entry:
                 log_line[entry.content and entry.content.title] = entry
@@ -4148,6 +4219,100 @@ class LiveSettings(models.Model):
 
     class Meta:
         verbose_name_plural = "Live settings"
+
+
+class StaffEdit(TimestampedModel, BigPkModel):
+    """
+    One occasion on which H2O staff changed content that belongs to authors, such as
+    removing text whose license has ended. Each node changed has a StaffEditItem
+    holding what the node contained before. See main/staff_edits.py.
+    """
+
+    slug = models.SlugField(max_length=100, unique=True)
+    # Shown in the change history of each casebook the edit changed, after
+    # "H2O staff edited N sections:".
+    title = models.CharField(max_length=255)
+    public_message = models.TextField(
+        help_text="Plain text shown to authors and readers on each node this edit changed."
+    )
+    help_url = models.URLField(max_length=1024, blank=True)
+    created_by = models.ForeignKey(
+        "User", on_delete=models.SET_NULL, blank=True, null=True, related_name="+"
+    )
+
+    def __str__(self):
+        return self.slug
+
+
+class StaffEditItem(TimestampedModel, BigPkModel):
+    """
+    The change one StaffEdit made to one node: the fields that changed, as they were
+    before and as they were stored afterwards.
+
+    `before` and `after` are keyed by field. "content" is the node's TextBlock content
+    and "headnote" is the node's own headnote; each is present only if that field was
+    changed. `before` also has the node's "title", and "annotations" if the node's
+    annotations were deleted because the text they were attached to was replaced.
+    """
+
+    staff_edit = models.ForeignKey(StaffEdit, on_delete=models.PROTECT, related_name="items")
+
+    # The node and casebook as they were when the edit was made. Both rows can be
+    # deleted later by their owners, and a draft merge moves a node to another
+    # casebook, so these are unconstrained references that may point at nothing.
+    # ContentNode.staff_edit_item is the reference that follows the content.
+    node = models.ForeignKey(
+        "ContentNode",
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,
+        related_name="+",
+    )
+    casebook = models.ForeignKey(
+        "Casebook",
+        on_delete=models.DO_NOTHING,
+        db_constraint=False,
+        blank=True,
+        null=True,
+        related_name="+",
+    )
+    casebook_state = models.CharField(max_length=10, blank=True)
+    ordinals = ArrayField(models.IntegerField(), default=list, blank=True)
+
+    before = JSONField()
+    after = JSONField()
+    reverted_at = models.DateTimeField(blank=True, null=True)
+
+    def __str__(self):
+        return f"{self.staff_edit.slug}: node {self.node_id}"
+
+    def matches(self, values: dict, node: "ContentNode", content: Optional[str]) -> bool:
+        """
+        Whether `node` holds exactly what `values`, which is self.before or
+        self.after, records for each field this item changed. `content` is the
+        content of the node's TextBlock, or None if it has none.
+        """
+        if "content" in self.after and content != values["content"]:
+            return False
+        return "headnote" not in self.after or node.headnote == values["headnote"]
+
+    def prior_version_visible_to(self, user: Union[User, AnonymousUser]) -> bool:
+        """
+        Whether `user` may see what this item replaced: the editors of the casebook
+        the edit was made in, and superusers. A draft has the collaborators of its
+        casebook, so the answer is the same on either side of a draft, before and
+        after it is merged. Someone who clones the casebook afterwards gets a node
+        that points at this item but is not a collaborator on the original casebook.
+
+        See main/test/test_staff_edits.py
+        """
+        if not user.is_authenticated:
+            return False
+        if user.is_superuser:
+            return True
+        if self.casebook_id is None:
+            return False
+        casebook = Casebook.objects.filter(pk=self.casebook_id).first()
+        return bool(casebook and casebook.editable_by(user))
 
 
 ResourceType = Union[Type[LegalDocument], Type[Link], Type[TextBlock]]

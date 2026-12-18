@@ -1,0 +1,25 @@
+{% comment %}
+  One staff edit in a casebook's change history: a line saying what was done, then
+  every node it changed, in the order of the book.
+
+  Parameters:
+    entry: a StaffEditHistoryEntry from Casebook.grouped_edit_log
+{% endcomment %}
+{% with nodes=entry.nodes %}
+  <div class="history-entry staff-edit-history-entry">
+    <p>
+      H2O staff edited {{ nodes|length }} section{{ nodes|length|pluralize }}: {{ entry.staff_edit.title }}
+      {% if entry.staff_edit.help_url %}
+        (<a href="{{ entry.staff_edit.help_url }}">more information</a>)
+      {% endif %}
+    </p>
+    <ul class="staff-edit-history-nodes">
+      {% for node in nodes %}
+        <li>
+          <span class="staff-edit-history-ordinal">{{ node.ordinal_string }}</span>
+          <a href="{{ node.get_absolute_url }}">{{ node.title }}</a>
+        </li>
+      {% endfor %}
+    </ul>
+  </div>
+{% endwith %}

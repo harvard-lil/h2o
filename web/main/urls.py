@@ -143,6 +143,16 @@ urlpatterns = format_suffix_patterns(drf_urlpatterns) + [
         no_perms_test(views.SectionView.as_view()),
     ),
     # sections and resources
+    path(
+        "casebooks/<idslug:casebook_param>/staff-edit/<ordslug:node_param>/",
+        views.staff_edit_prior_version,
+        name="staff_edit_prior_version",
+    ),
+    path(
+        "casebooks/<idslug:casebook_param>/staff-edit/<ordslug:node_param>/notice/",
+        views.staff_edit_notice,
+        name="staff_edit_notice",
+    ),
     path("casebooks/<idslug:casebook_param>/new/section", views.new_section, name="new_section"),
     path("casebooks/<idslug:casebook_param>/new/text", views.new_text, name="new_text"),
     path("casebooks/<idslug:casebook_param>/new/link", views.new_link, name="new_link"),

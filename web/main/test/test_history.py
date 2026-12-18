@@ -22,7 +22,9 @@ def test_history_after_content_deletion(change, section_factory, casebook_edit_l
     else:
         assert "no longer available" in description
         assert description.startswith(
-            "Annotations changed" if change.value == "Annotated" else change.value
+            {"Annotated": "Annotations changed", "StaffEdit": "H2O staff edited"}.get(
+                change.value, change.value
+            )
         )
     response = client.get(reverse("casebook_history", args=[casebook]))
     assertContains(response, description)

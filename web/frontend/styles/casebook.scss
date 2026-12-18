@@ -894,9 +894,115 @@ div.tox-toolbar__group:nth-child(2) button.tox-tbtn.tox-tbtn--select.tox-tbtn--d
     ul {
       list-style: none;
     }
+    // One staff edit and the nodes it changed (includes/staff_edit_history_entry.html).
+    .staff-edit-history-entry {
+      p {
+        margin: 0 0 0.25rem 0;
+      }
+      .staff-edit-history-nodes {
+        padding-left: 1.5rem;
+        li {
+          display: flex;
+          gap: 0.75em;
+        }
+      }
+      .staff-edit-history-ordinal {
+        flex: 0 0 auto;
+        min-width: 3.5em;
+        color: $medium-gray;
+        font-variant-numeric: tabular-nums;
+      }
+    }
   }
 }
 
 .casebook-copyright-notice {
   margin-top: 4rem;
+}
+
+// Notice on a node that H2O staff have edited (includes/staff_edit_notice.html),
+// and the page that shows editors what the node held before.
+.staff-edit-notice {
+  margin: 24px 30px;
+  padding: 12px 16px;
+  border-left: 4px solid $light-blue;
+  background-color: $tinted-light-blue;
+  @include sans-serif($regular, 14px, 22px);
+
+  p {
+    margin: 0 0 6px 0;
+    &:last-child {
+      margin-bottom: 0;
+    }
+  }
+}
+
+// Buttons with which the casebook's editors hide the notice from readers or show it again.
+.staff-edit-notice-actions {
+  margin: 6px 0 0 0;
+
+  button {
+    margin-right: 16px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: $light-blue;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+}
+
+// The one-line form editors see when readers are shown nothing: the block is no
+// longer as staff left it, or the editors have hidden the notice.
+details.staff-edit-notice-past {
+  padding: 4px 16px;
+  border-left-color: $gray;
+  background-color: transparent;
+  color: $medium-gray;
+  font-size: 13px;
+
+  summary {
+    // the base stylesheet makes summary a block, which drops the disclosure marker
+    display: list-item;
+    cursor: pointer;
+  }
+  &[open] summary {
+    margin-bottom: 6px;
+  }
+}
+
+.staff-edit-prior-version {
+  .staff-edit-prior-heading {
+    margin: 30px 30px 10px 30px;
+    @include sans-serif($bold, 14px, 22px);
+    text-transform: uppercase;
+  }
+
+  .staff-edit-prior-content {
+    margin: 0 0 24px 0;
+    padding: 40px;
+    background-color: $white;
+    @include serif-text($regular, 18px, 31px);
+
+    img {
+      max-width: 100%;
+      height: auto;
+    }
+  }
+
+  .staff-edit-prior-annotations {
+    margin: 0 30px 30px 30px;
+    @include sans-serif($regular, 14px, 22px);
+
+    li {
+      margin-bottom: 8px;
+    }
+    .staff-edit-prior-annotation-kind {
+      font-weight: $bold;
+    }
+    .staff-edit-prior-annotation-content {
+      margin-left: 16px;
+    }
+  }
 }

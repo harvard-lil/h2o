@@ -47,6 +47,9 @@
                 {% include 'includes/breadcrumbs.html' with content=section %}
                 <h1 class="title">{{ section.title }}</h1>
             </header>
+            {% if editing %}
+                {% include 'includes/staff_edit_notice.html' with content=section %}
+            {% endif %}
             {% endif %}
             <header class="content">
                 <globals
@@ -100,6 +103,7 @@
             {% include 'includes/action_buttons.html' %}
                 {% if section %}
                     {% if not editing %}
+                        {% include 'includes/staff_edit_notice.html' with content=section %}
                         {% include 'includes/headnote.html' with content=section %}
                         {% include section.body_template %}
                 {% endif %}
