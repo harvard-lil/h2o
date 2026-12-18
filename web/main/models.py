@@ -4180,9 +4180,44 @@ class EmailWhitelist(models.Model):
 
 
 class LiveSettings(models.Model):
+    """
+    Settings that staff change in the admin while the site is running. There is at
+    most one row: see save() and load().
+    """
+
     prevent_exports = models.BooleanField(blank=False, default=False, null=False)
     export_average_rate = models.IntegerField(blank=False, default=0)
     export_last_minute_updated = models.IntegerField(blank=False, default=0)
+    banner_message = models.TextField(
+        blank=True,
+        default="",
+        help_text=(
+            "An announcement shown across the top of every page. Leave empty for no banner. "
+            "May contain HTML such as <strong> and links."
+        ),
+    )
+    banner_end_date = models.DateField(
+        blank=True,
+        null=True,
+        help_text="The last day the banner is shown (UTC). Leave empty to show it until the message is removed.",
+    )
+    banner_signed_in_only = models.BooleanField(
+        default=False, help_text="Show the banner only to people who are signed in."
+    )
+
+    def banner_for(self, user):
+        """
+        Return the banner message to show `user`, as HTML, or "" for no banner.
+
+        See main/test/test_site_banner.py
+        """
+        if not self.banner_message:
+            return ""
+        if self.banner_end_date and timezone.now().date() > self.banner_end_date:
+            return ""
+        if self.banner_signed_in_only and not (user and user.is_authenticated):
+            return ""
+        return self.banner_message
 
     @classmethod
     @transaction.atomic
@@ -4203,10 +4238,18 @@ class LiveSettings(models.Model):
             return True
         live_settings.export_average_rate = new_rate + 1
         live_settings.export_last_minute_updated = minute
-        live_settings.save()
+        if live_settings.pk:
+            # Write the counters alone, so that an export does not put back the
+            # other settings as they were when it read them.
+            live_settings.save(update_fields=["export_average_rate", "export_last_minute_updated"])
+        else:
+            live_settings.save()
         return False
 
     def save(self, *args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None or "banner_message" in update_fields:
+            self.banner_message = sanitize(self.banner_message) if self.banner_message else ""
         LiveSettings.objects.exclude(id=self.id).delete()
         super().save(*args, **kwargs)
 

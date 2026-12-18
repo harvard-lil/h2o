@@ -72,6 +72,7 @@ TEMPLATES = [
                 "django.contrib.messages.context_processors.messages",
                 "config.context_processors.settings",
                 "config.context_processors.frontend_urls",
+                "config.context_processors.site_banner",
             ],
         },
     },

@@ -1,5 +1,5 @@
-<div class="announcement-banner">
-    <p>
-        <strong>Scheduled Maintenance Notice</strong>: H2O will be undergoing maintenance on Weds, July 30. Some features may be temporarily unavailable during this period. Thank you for your understanding.
-    </p>
+{% if site_banner %}
+<div class="announcement-banner" role="region" aria-label="Announcement">
+    <div class="announcement-banner-message">{{ site_banner|safe }}</div>
 </div>
+{% endif %}
