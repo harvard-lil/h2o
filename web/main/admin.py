@@ -1092,7 +1092,13 @@ class StaffEditItemAdmin(BaseAdmin):
 class LiveSettingsAdmin(BaseAdmin):
     readonly_fields = []
     list_select_related = []
-    list_display = ["id", "prevent_exports"]
+    list_display = [
+        "id",
+        "prevent_exports",
+        "banner_message",
+        "banner_end_date",
+        "banner_signed_in_only",
+    ]
     list_filter = []
     search_fields = []
     raw_id_fields = []
