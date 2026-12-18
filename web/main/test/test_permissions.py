@@ -79,6 +79,7 @@ def test_permissions(
     # regular test fixtures
     client,
     request,
+    db,
     # parameters from get_permissions_tests()
     path,
     has_tests,

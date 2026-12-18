@@ -29,7 +29,8 @@
       <a href="#main" class="skip-link">Skip to main content</a>
       <a href="#footer" class="skip-link">Skip to footer</a>
       <div class="modal-overlay"></div> <!--bizarrely, something is swapping out the class overlay -> modal-overlay in the Rails app... to be investigated -->
-      {% comment %}{% include 'includes/announcement_banner.html' %} {% endcomment %}
+      {# Error pages leave this block empty, so that showing one does not depend on the database. #}
+      {% block announcement %}{% include 'includes/announcement_banner.html' %}{% endblock announcement %}
       {% block banner %}{% endblock banner %}
       <header id="main-header">
         {% include 'includes/header.html' %}
