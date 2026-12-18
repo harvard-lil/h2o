@@ -7,12 +7,14 @@ body {
 
     p {
       margin: 0;
-      a {
-        color: inherit;
-      }
-      a.standout-link {
-        color: $light-blue;
-      }
+    }
+    a {
+      color: inherit;
+      // the site's links are set to no underline with !important
+      text-decoration: underline !important;
+    }
+    a.standout-link {
+      color: $light-blue;
     }
   }
 }
