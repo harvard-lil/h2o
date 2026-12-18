@@ -2681,6 +2681,26 @@ class CasebookEditLog(BigPkModel):
         return mark_safe(line)
 
 
+class StaffEditHistoryEntry:
+    """
+    The entries one StaffEdit left in a casebook's change history on one day. The
+    history page shows them as a single entry that lists the edited nodes in the
+    order of the book. See Casebook.grouped_edit_log.
+    """
+
+    def __init__(self, staff_edit: "StaffEdit", entry_date: datetime):
+        self.staff_edit = staff_edit
+        self.entry_date = entry_date
+        self._nodes: dict[int, "ContentNode"] = {}
+
+    def add(self, node: "ContentNode") -> None:
+        self._nodes[node.pk] = node
+
+    @property
+    def nodes(self) -> list["ContentNode"]:
+        return sorted(self._nodes.values(), key=lambda node: node.ordinals)
+
+
 def cover_image_path(instance, filename):
     extension = filename.split(".")[-1]
     return f"cover_images/{instance.id}.{extension}"
@@ -3773,7 +3793,20 @@ class Casebook(EditTrackedModel, TimestampedModel, BigPkModel, TrackedCloneable)
 
     @property
     def grouped_edit_log(self):
-        # TODO document this method
+        """
+        The casebook's change history as the history page shows it: a list with one
+        item per day, newest first, each a list of that day's entries.
+
+        Within a day there is one CasebookEditLog for each title. Where a title has
+        several, an addition cancels a removal, and otherwise the change that comes
+        first in change_priority is kept. The staff edits of a day are not among
+        these: each StaffEdit has one StaffEditHistoryEntry holding every node it
+        changed. A staff edit whose node has been deleted, or no longer points at
+        the edit, stays an entry of its own.
+
+        See main/test/test_staff_edits.py
+        """
+
         def change_priority(entry):
             return [
                 CasebookEditLog.ChangeType.ORIGINAL_PUBLISH.value,
@@ -3784,7 +3817,9 @@ class Casebook(EditTrackedModel, TimestampedModel, BigPkModel, TrackedCloneable)
                 CasebookEditLog.ChangeType.ANNOTATED.value,
             ].index(entry.change)
 
-        qs = self.edit_log.order_by("-entry_date")
+        qs = self.edit_log.select_related("content__staff_edit_item__staff_edit").order_by(
+            "-entry_date"
+        )
         last_date = (None, None, None)
         results = []
         log_line = {}
@@ -3796,6 +3831,22 @@ class Casebook(EditTrackedModel, TimestampedModel, BigPkModel, TrackedCloneable)
                 results.append(list(log_line.values()))
                 log_line = {}
                 last_date = current_date
+            if (
+                entry.change == CasebookEditLog.ChangeType.STAFF_EDIT.value
+                and entry.content
+                and entry.content.staff_edit_item
+            ):
+                node = entry.content
+                if node.casebook_id == self.pk:
+                    # spares a query for each node when its link is built
+                    node.casebook = self
+                staff_edit = node.staff_edit_item.staff_edit
+                # a tuple, so that it cannot be taken for a title
+                key = ("staff edit", staff_edit.pk)
+                if key not in log_line:
+                    log_line[key] = StaffEditHistoryEntry(staff_edit, entry.entry_date)
+                log_line[key].add(node)
+                continue
             current_entry = log_line.get(entry.content and entry.content.title, None)
             if not current_entry:
                 log_line[entry.content and entry.content.title] = entry
@@ -4178,6 +4229,8 @@ class StaffEdit(TimestampedModel, BigPkModel):
     """
 
     slug = models.SlugField(max_length=100, unique=True)
+    # Shown in the change history of each casebook the edit changed, after
+    # "H2O staff edited N sections:".
     title = models.CharField(max_length=255)
     public_message = models.TextField(
         help_text="Plain text shown to authors and readers on each node this edit changed."

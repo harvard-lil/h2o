@@ -781,7 +781,11 @@ def test_staff_edit_is_in_the_casebook_history_until_reverted(client, staff_edit
 
     check_response(
         client.get(history_url),
-        content_includes=[f"H2O staff edited <a href='{node.get_absolute_url()}'>{node.title}</a>"],
+        content_includes=[
+            "H2O staff edited 1 section: Example edit",
+            '<a href="https://example.com/about-this-edit">more information</a>',
+            f'<a href="{node.get_absolute_url()}">{node.title}</a>',
+        ],
     )
     # a staff edit is not counted as the author updating the casebook
     assert casebook.last_updated is None
@@ -790,6 +794,43 @@ def test_staff_edit_is_in_the_casebook_history_until_reverted(client, staff_edit
 
     assert staff_edit_log(casebook) == []
     check_response(client.get(history_url), content_excludes=["H2O staff edited"])
+
+
+def test_history_has_one_entry_for_a_staff_edit_with_its_nodes_in_book_order(
+    client, staff_edit, full_casebook_parts
+):
+    casebook, section, *_ = full_casebook_parts
+    resources = list(casebook.contents.filter(resource_type="TextBlock").order_by("ordinals"))
+    assert len(resources) > 1
+    # edited last to first, so that the order of the log is not the order of the book
+    for node in reversed([*resources, section]):
+        node.headnote = f"<p>Licensed headnote {node.id}</p>"
+        node.save()
+        apply_staff_edit(staff_edit, decisions_for("headnote", node.headnote))
+    # a staff edit whose node no longer points at it, and an author's change on the same day
+    unlinked = casebook.contents.exclude(staff_edit_item__isnull=False).order_by("ordinals").first()
+    CasebookEditLog.objects.create(casebook=casebook, content=unlinked, change="StaffEdit")
+    CasebookEditLog.objects.create(casebook=casebook, content=section, change="Edited")
+    edited = sorted([*resources, section], key=lambda node: node.ordinals)
+
+    [today, *_] = casebook.grouped_edit_log
+    [entry] = [e for e in today if not isinstance(e, CasebookEditLog)]
+    assert entry.staff_edit == staff_edit
+    assert [node.id for node in entry.nodes] == [node.id for node in edited]
+    assert {(e.change, e.content_id) for e in today if isinstance(e, CasebookEditLog)} >= {
+        ("StaffEdit", unlinked.id),
+        ("Edited", section.id),
+    }
+
+    response = client.get(reverse("casebook_history", args=[casebook]))
+    page = response.content.decode()
+    assert page.count("H2O staff edited") == 2
+    assert f"H2O staff edited {len(edited)} sections: License ended" in page
+    assert f"H2O staff edited <a href='{unlinked.get_absolute_url()}'>{unlinked.title}</a>" in page
+    links = [page.index(f'<a href="{node.get_absolute_url()}">') for node in edited]
+    assert links == sorted(links)
+    for node in edited:
+        assert f'<span class="staff-edit-history-ordinal">{node.ordinal_string()}</span>' in page
 
 
 def test_each_side_of_a_draft_gets_a_history_entry(staff_edit, full_casebook_parts_with_draft):
