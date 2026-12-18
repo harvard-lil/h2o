@@ -1,9 +1,11 @@
 import json
+from contextlib import contextmanager
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
 from django.urls import reverse
 
+from main import staff_edits
 from main.models import (
     Casebook,
     CasebookEditLog,
@@ -66,6 +68,20 @@ def annotation_values(node):
 def reload(node):
     """Fetch a node again, so that its cached resource is not reused."""
     return ContentNode.objects.get(pk=node.pk)
+
+
+def reload_content(node_id):
+    return ContentNode.objects.get(pk=node_id).resource.content
+
+
+@contextmanager
+def override_worker_batch_size(size):
+    original = staff_edits.WORKER_BATCH_SIZE
+    staff_edits.WORKER_BATCH_SIZE = size
+    try:
+        yield
+    finally:
+        staff_edits.WORKER_BATCH_SIZE = original
 
 
 def set_text(node, html):
@@ -331,6 +347,96 @@ def test_revert_restores_text_and_annotations(staff_edit, annotations_factory):
     [outcome] = apply_staff_edit(staff_edit, decisions_for("content", original))
     assert outcome.status == APPLIED
     assert StaffEditItem.objects.count() == 2
+
+
+def test_revert_restores_text_the_sanitizer_would_rewrite(staff_edit, full_casebook_parts):
+    """
+    Text saved under earlier sanitizer rules comes back as it was stored, and
+    matches its decision again.
+    """
+    _, section, node, *_ = full_casebook_parts
+    content = "<p style='margin-left: 2em'>Licensed&nbsp;text.</p>"
+    headnote = "<p>Licensed&nbsp;headnote.</p>"
+    assert TextBlock.objects.create(content=content).content != content
+    # stored as saving them now would not store them
+    TextBlock.objects.filter(pk=node.resource_id).update(content=content)
+    ContentNode.objects.filter(pk=section.pk).update(headnote=headnote)
+    decisions = load_decisions(
+        json.dumps(row)
+        for row in (
+            {
+                "field": "content",
+                "sha256": sha256_hex(content),
+                "replacement": NOTE,
+                "annotations": "delete",
+            },
+            {"field": "headnote", "sha256": sha256_hex(headnote), "replacement": NOTE},
+        )
+    )
+    assert [o.status for o in apply_staff_edit(staff_edit, decisions)] == [APPLIED, APPLIED]
+    updated_at = reload(node).updated_at
+
+    outcomes = revert_staff_edit(staff_edit)
+
+    assert [o.status for o in outcomes] == [REVERTED, REVERTED]
+    node, section = reload(node), reload(section)
+    assert node.resource.content == content
+    assert section.headnote == headnote
+    assert node.updated_at > updated_at
+    for model, pk in ((TextBlock, node.resource_id), (ContentNode, section.pk)):
+        latest = model.history.filter(id=pk).first()
+        assert latest.history_change_reason == "Staff edit reverted: license-ended"
+        assert latest.history_type == "~"
+    assert TextBlock.history.filter(id=node.resource_id).first().content == content
+    assert ContentNode.history.filter(id=section.pk).first().headnote == headnote
+
+    assert [o.status for o in apply_staff_edit(staff_edit, decisions)] == [APPLIED, APPLIED]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_apply_and_revert_in_worker_processes(staff_edit, full_casebook_parts_factory):
+    texts = {}
+    for _ in range(3):
+        for node in full_casebook_parts_factory()[1:]:
+            if node.resource_type == "TextBlock":
+                texts[node.id] = f"<p>Licensed text of node {node.id}.</p>"
+                TextBlock.objects.filter(pk=node.resource_id).update(content=texts[node.id])
+    assert len(texts) > 4
+    decisions = load_decisions(
+        json.dumps(
+            {
+                "field": "content",
+                "sha256": sha256_hex(text),
+                "replacement": NOTE,
+                "annotations": "delete",
+            }
+        )
+        for text in texts.values()
+    )
+    seen = []
+
+    def progress(ids):
+        for i in ids:
+            seen.append(i)
+            yield i
+
+    with override_worker_batch_size(2):
+        dry = apply_staff_edit(staff_edit, decisions, dry_run=True, workers=2)
+        assert [(o.node_id, o.status) for o in dry] == [(i, WOULD_APPLY) for i in sorted(texts)]
+        assert not StaffEditItem.objects.exists()
+
+        outcomes = apply_staff_edit(staff_edit, decisions, progress=progress, workers=2)
+        assert [(o.node_id, o.status) for o in outcomes] == [(i, APPLIED) for i in sorted(texts)]
+        assert seen == sorted(texts)
+        assert {reload_content(i) for i in texts} == {NOTE}
+        assert StaffEditItem.objects.filter(staff_edit=staff_edit).count() == len(texts)
+
+        outcomes = revert_staff_edit(staff_edit, workers=2)
+        assert sorted((o.node_id, o.status) for o in outcomes) == [
+            (i, REVERTED) for i in sorted(texts)
+        ]
+        assert {i: reload_content(i) for i in texts} == texts
+        assert not ContentNode.objects.filter(staff_edit_item__isnull=False).exists()
 
 
 def test_revert_leaves_text_the_author_changed(staff_edit, annotations_factory):
