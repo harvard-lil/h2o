@@ -799,6 +799,9 @@ class ContentAnnotation(TimestampedModel, BigPkModel):
 
         See AnnotatedModel for tests.
         """
+        if not queryset.exists():
+            # Comparing the two texts costs far more than this query does.
+            return
         before = cls.text_from_html(before_html)
         after = cls.text_from_html(after_html)
         if before == after:
