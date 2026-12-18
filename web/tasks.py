@@ -506,7 +506,7 @@ def staff_edit_create(ctx, slug, title, message, help_url=""):
 
 @task
 @setup_django
-def staff_edit_apply(ctx, slug, decisions, dry_run=False, report=None):
+def staff_edit_apply(ctx, slug, decisions, dry_run=False, report=None, workers=1):
     """
     Replace authors' text as listed in a decision file, in every casebook state,
     keeping what was replaced in a StaffEditItem per node.
@@ -516,6 +516,7 @@ def staff_edit_apply(ctx, slug, decisions, dry_run=False, report=None):
     that match a decision and that this staff edit has not edited before; a block
     whose author put the text back is reported and left alone. With --dry-run, report
     what would change and write nothing. --report writes a CSV row per node.
+    --workers divides the nodes among that many processes.
 
     Afterwards run `invoke refresh-fts-index` so casebook search reflects the change.
     """
@@ -525,13 +526,13 @@ def staff_edit_apply(ctx, slug, decisions, dry_run=False, report=None):
     staff_edit = StaffEdit.objects.get(slug=slug)
     with open(decisions) as f:
         parsed = load_decisions(f)
-    outcomes = apply_staff_edit(staff_edit, parsed, dry_run=dry_run, progress=tqdm)
+    outcomes = apply_staff_edit(staff_edit, parsed, dry_run=dry_run, progress=tqdm, workers=workers)
     _print_staff_edit_outcomes(outcomes, report)
 
 
 @task
 @setup_django
-def staff_edit_revert(ctx, slug, node_id=None, dry_run=False, report=None):
+def staff_edit_revert(ctx, slug, node_id=None, dry_run=False, report=None, workers=1):
     """
     Put back the text a staff edit replaced. A node whose text has changed since
     the staff edit is left alone and reported.
@@ -539,6 +540,7 @@ def staff_edit_revert(ctx, slug, node_id=None, dry_run=False, report=None):
     Without --node-id this undoes the whole edit, which can then be applied again.
     With --node-id it restores one block, as at its author's request, and that
     block stays exempt from later runs of this staff edit.
+    --workers divides the work among that many processes.
     """
     from main.models import StaffEdit
     from main.staff_edits import revert_staff_edit
@@ -549,6 +551,7 @@ def staff_edit_revert(ctx, slug, node_id=None, dry_run=False, report=None):
         node_id=int(node_id) if node_id is not None else None,
         dry_run=dry_run,
         progress=tqdm,
+        workers=workers,
     )
     _print_staff_edit_outcomes(outcomes, report)
 

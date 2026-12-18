@@ -25,9 +25,19 @@ one node at its author's request (revert with a node id) keeps the pointer for
 the same reason. Reverting the whole edit clears the pointers, which undoes the
 run and lets it be applied again.
 
-Changes go through the models' save() methods, so replacement text is sanitized
+An edit goes through the models' save() methods, so replacement text is sanitized
 like any other and history rows are written with a change reason. Each changed
 node also gets an entry in its casebook's change history.
+
+A revert writes the recorded text back as it was recorded, with a history row and
+without sanitizing it again. Text saved under the sanitizer's earlier rules is
+stored in forms the sanitizer would now rewrite, such as "&nbsp;" for a
+non-breaking space. Written back unchanged, it has the hash it had before the
+edit and matches the same decision.
+
+apply_staff_edit() and revert_staff_edit() can divide their work among worker
+processes. Each node is changed in a transaction of its own, so the workers do
+not wait on one another and an interrupted run can be run again.
 
 export_candidates() lists the distinct values a set of nodes holds, with their
 hashes, as the starting point for a decision file.
@@ -37,14 +47,17 @@ import csv
 import hashlib
 import json
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 from itertools import batched
+from multiprocessing import get_context
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import CharField, Func, Q
 from django.utils import timezone
 from simple_history.utils import bulk_create_with_history, bulk_update_with_history
 
+from . import staff_edit_workers
 from .models import (
     Casebook,
     CasebookEditLog,
@@ -69,6 +82,9 @@ CHANGED_SINCE_EDIT = "skipped: changed since the staff edit"
 ALREADY_EDITED = "skipped: this staff edit has already edited the node"
 
 STAFF_EDIT_LOGGED = CasebookEditLog.ChangeType.STAFF_EDIT.value
+
+# How many nodes or items a worker process takes at a time.
+WORKER_BATCH_SIZE = 50
 
 
 def sha256_hex(text):
@@ -95,6 +111,16 @@ class Replacement:
 class Decisions:
     content: dict[str, Replacement] = field(default_factory=dict)
     headnote: dict[str, Replacement] = field(default_factory=dict)
+
+
+def decisions_from_dicts(values):
+    """Rebuild the Decisions that dataclasses.asdict() turned into dicts."""
+    return Decisions(
+        **{
+            name: {sha256: Replacement(**rule) for sha256, rule in rules.items()}
+            for name, rules in values.items()
+        }
+    )
 
 
 def load_decisions(lines):
@@ -350,12 +376,61 @@ def _invalidate_annotations_on_new_text(node, before, after, reason):
         )
 
 
-def apply_staff_edit(staff_edit, decisions, dry_run=False, progress=iter):
-    """Apply the decisions to every matching node. Returns a list of Outcomes."""
+def _in_workers(workers, progress, ids, work, staff_edit, decisions=None, **options):
+    """
+    Call `work`, a function of staff_edit_workers, on batches of `ids` in `workers`
+    processes, and return its result for each id, in the order of `ids`.
+
+    A worker reads what it is sent before it has set up Django, so it is sent
+    only built-in types: the decisions go as dicts.
+    """
+    batches = [(batch, options) for batch in batched(ids, WORKER_BATCH_SIZE)]
+    with ProcessPoolExecutor(
+        max_workers=workers,
+        mp_context=get_context("spawn"),
+        initializer=staff_edit_workers.start,
+        initargs=(
+            connection.settings_dict["NAME"],
+            staff_edit.pk,
+            asdict(decisions) if decisions else None,
+        ),
+    ) as pool:
+        results = (result for batch in pool.map(work, batches) for result in batch)
+        return [result for _, result in zip(progress(ids), results)]
+
+
+def apply_staff_edit(staff_edit, decisions, dry_run=False, progress=iter, workers=1):
+    """
+    Apply the decisions to every matching node. Returns a list of Outcomes.
+    With `workers` above 1, that many processes share the nodes between them.
+    """
+    node_ids = find_target_node_ids(decisions)
+    if workers > 1:
+        return _in_workers(
+            workers,
+            progress,
+            node_ids,
+            staff_edit_workers.apply_to_nodes,
+            staff_edit,
+            decisions,
+            dry_run=dry_run,
+        )
     return [
         apply_to_node(staff_edit, node_id, decisions, dry_run=dry_run)
-        for node_id in progress(find_target_node_ids(decisions))
+        for node_id in progress(node_ids)
     ]
+
+
+def _store_as_recorded(instance, fields, reason):
+    """
+    Write `fields` of `instance` to the database as they stand, with a history row.
+    save() is not called, so text fields are not sanitized on the way.
+    """
+    instance.updated_at = timezone.now()
+    bulk_update_with_history(
+        [instance], type(instance), [*fields, "updated_at"], default_change_reason=reason
+    )
+    instance.reset_original_state()
 
 
 @transaction.atomic
@@ -376,7 +451,13 @@ def revert_item(item_id, dry_run=False, keep_pointer=False):
 
     See main/test/test_staff_edits.py
     """
-    item = StaffEditItem.objects.select_for_update().select_related("staff_edit").get(pk=item_id)
+    # Lock the item alone. Locking its staff edit as well would make reverts of
+    # other items wait for this one.
+    item = (
+        StaffEditItem.objects.select_for_update(of=("self",))
+        .select_related("staff_edit")
+        .get(pk=item_id)
+    )
     reason = f"Staff edit reverted: {item.staff_edit.slug}"
     fields = [name for name in FIELDS if name in item.after]
     outcomes = []
@@ -395,18 +476,33 @@ def revert_item(item_id, dry_run=False, keep_pointer=False):
         if "content" in item.after:
             if item.after["annotations_deleted"]:
                 node.annotations.all().delete()
+            else:
+                # as saving the text block would: move the annotations to follow the text
+                ContentAnnotation.update_annotations(
+                    text_block.related_annotations(), text_block.content, item.before["content"]
+                )
             text_block.content = item.before["content"]
-            text_block._change_reason = reason
-            text_block.save()
+            text_block.doc_class = text_block.identify_type()
+            _store_as_recorded(text_block, ["content", "doc_class"], reason)
             _restore_annotations(node, item, reason)
         if "headnote" in item.after:
             node.headnote = item.before["headnote"]
+            node.headnote_doc_class = node.identify_headnote_type()
         if not keep_pointer:
             node.staff_edit_item = None
             node.staff_edit_notice_hidden = False
         node.reading_length = None
-        node._change_reason = reason
-        node.save()
+        _store_as_recorded(
+            node,
+            [
+                "headnote",
+                "headnote_doc_class",
+                "staff_edit_item",
+                "staff_edit_notice_hidden",
+                "reading_length",
+            ],
+            reason,
+        )
         CasebookEditLog.objects.filter(content=node, change=STAFF_EDIT_LOGGED).delete()
         outcomes.append(_outcome(REVERTED, node, fields, item))
 
@@ -451,9 +547,10 @@ def _restore_annotations(node, item, reason):
             )
 
 
-def revert_staff_edit(staff_edit, node_id=None, dry_run=False, progress=iter):
+def revert_staff_edit(staff_edit, node_id=None, dry_run=False, progress=iter, workers=1):
     """
     Undo a StaffEdit, or restore one node. Returns a list of Outcomes.
+    With `workers` above 1, that many processes share the items between them.
 
     Without node_id, every item is reverted and the restored nodes no longer point
     at their items: the run is undone and the edit can be applied again.
@@ -470,10 +567,24 @@ def revert_staff_edit(staff_edit, node_id=None, dry_run=False, progress=iter):
             .first()
         )
         items = items.filter(Q(node_id=node_id) | Q(pk=pointed_at))
-    outcomes = []
-    for item_id in progress(list(items.values_list("id", flat=True))):
-        outcomes.extend(revert_item(item_id, dry_run=dry_run, keep_pointer=node_id is not None))
-    return outcomes
+    item_ids = list(items.values_list("id", flat=True))
+    keep_pointer = node_id is not None
+    if workers > 1:
+        per_item = _in_workers(
+            workers,
+            progress,
+            item_ids,
+            staff_edit_workers.revert_items,
+            staff_edit,
+            dry_run=dry_run,
+            keep_pointer=keep_pointer,
+        )
+    else:
+        per_item = [
+            revert_item(item_id, dry_run=dry_run, keep_pointer=keep_pointer)
+            for item_id in progress(item_ids)
+        ]
+    return [outcome for outcomes in per_item for outcome in outcomes]
 
 
 def set_notice_hidden(nodes, hidden):
