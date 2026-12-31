@@ -21,6 +21,20 @@ def test_reading_mode_nav(static_live_server, page: Page, full_casebook):
 
 
 @pytest.mark.xdist_group("functional")
+def test_reading_mode_line_length(static_live_server, page: Page, login_as_default):
+    """Lines of text should stop growing on wide screens."""
+    page.set_viewport_size({"width": 1920, "height": 1080})
+    page.goto(static_live_server.url + reverse("as_printable_html", args=[3]))
+    paragraph = page.get_by_text("This is the last paragraph")
+    expect(paragraph).to_be_visible()
+    page.evaluate("document.fonts.ready")
+    width = paragraph.evaluate("p => p.clientWidth")
+
+    page.set_viewport_size({"width": 2560, "height": 1080})
+    assert paragraph.evaluate("p => p.clientWidth") == width
+
+
+@pytest.mark.xdist_group("functional")
 def test_reading_mode_elisions(static_live_server, page: Page, login_as_default):
     """Reading mode should render the correct text for elisions"""
     page.goto(static_live_server.url + reverse("as_printable_html", args=[3]))

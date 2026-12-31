@@ -115,6 +115,29 @@
   nav.toc.closed .metadata-block {
     padding: 0;
   }
+  main > div > article,
+  main > div > header.casebook-metadata {
+    --reading-width: 60ch;
+    max-width: var(--reading-width);
+    /* Center the text after reserving 5vw on each side and 10vw for notes. */
+    margin-left: max(0px, (100% - var(--reading-width) - 20vw) / 2);
+  }
+  main > div :is(p, .link-container) {
+    overflow-wrap: anywhere;
+  }
+  main > div :is(img, table, iframe) {
+    max-width: 100%;
+  }
+  /* WebKit ignores percentage max-width on tables with a fixed width. */
+  main > div :is(section, div, blockquote):has(> table) {
+    container-type: inline-size;
+  }
+  main > div :is(section, div, blockquote) > table {
+    max-width: 100cqi;
+  }
+  main > div img {
+    height: auto;
+  }
   main > div > article {
     margin-right: 10vw;
     height: auto;
@@ -161,6 +184,7 @@
     font-family: var(--font-sans-serif) !important;
     font-size: var(--margin-font-size) !important;
     overflow-x: scroll;
+    overflow-wrap: normal;
   }
 
   mark.note-mark {
